@@ -222,7 +222,7 @@ const getStatePrototype = function () /*:Builder_State_t*/ {
 
 const tmpFile = function (ctx /*:Builder_Ctx_t*/, name) {
     name = name || '';
-    return ctx.config.buildDir + '/tmp/' + name + Crypto.pseudoRandomBytes(10).toString('hex');
+    return ctx.config.buildDir + '/tmp/' + name + Crypto.randomBytes(10).toString('hex');
 };
 
 const finalizeCtx = function (
