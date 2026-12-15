@@ -52,16 +52,6 @@ impl<T: Arg, O: Out> dyn AsyncCallable<T, O> {
     /// Args:
     ///   ctx: The context (Ctx)
     ///   f: The function
-    /// ```rust
-    /// async fn xxx(ctx: Ctx, msg: String) {
-    ///     println!("num = {}, msg = {}", ctx.num, msg);
-    /// }
-    /// async fn test_fn() {
-    ///     let ctx = Ctx{ num: 3};
-    ///     let callable = super::new(ctx, xxx);
-    ///     callable.call("hi".into()).await;
-    /// }
-    /// ```
     fn new<C: Ctx, F: Fun<C,T,O>>(ctx: C, f: F) -> impl AsyncCallable<T, O> {
         CtxCallable {
             ctx,

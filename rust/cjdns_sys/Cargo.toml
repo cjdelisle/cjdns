@@ -12,7 +12,6 @@ log = { workspace = true }
 parking_lot = { workspace = true }
 thiserror = { workspace = true }
 eyre = { workspace = true }
-boringtun = { workspace = true }
 slog = { workspace = true }
 pnet = { workspace = true }
 tokio = { workspace = true }

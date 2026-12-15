@@ -8,7 +8,6 @@ use parking_lot::{Mutex, RwLock, RwLockUpgradableReadGuard, RwLockWriteGuard};
 use thiserror::Error;
 
 use crate::bytestring::ByteString;
-use crate::crypto::crypto_noise;
 use crate::crypto::crypto_header::{AuthType, Challenge, CryptoHeader};
 use crate::crypto::keys::{PrivateKey, PublicKey};
 use crate::crypto::random::Random;
@@ -20,9 +19,7 @@ use crate::external::interface::iface::{self, IfRecv, Iface, IfacePvt};
 use crate::interface::wire::message::Message;
 use crate::util::events::EventBase;
 use crate::crypto::session::SessionTrait;
-use crate::crypto::cnoise;
 use crate::rffi::allocator::Allocator;
-
 
 use self::types::*;
 
@@ -40,7 +37,6 @@ pub struct CryptoAuth {
     users: RwLock<Vec<User>>,
     event_base: EventBase,
     rand: Random,
-    noise: Arc<crypto_noise::CryptoNoise>,
 }
 
 #[derive(Default, Clone)]
@@ -253,8 +249,6 @@ impl CryptoAuth {
     pub fn new(private_key: Option<PrivateKey>, event_base: EventBase, rand: Random) -> Self {
         let private_key = private_key.unwrap_or_else(|| PrivateKey::new_random(&rand));
 
-        let noise = crypto_noise::CryptoNoise::new(&private_key);
-
         let public_key = crypto_scalarmult_curve25519_base(&private_key);
 
         if Self::LOG_KEYS {
@@ -277,7 +271,6 @@ impl CryptoAuth {
             users,
             event_base,
             rand,
-            noise,
         }
     }
 
@@ -291,7 +284,6 @@ impl CryptoAuth {
         login: Option<ByteString>,
         ipv6: Option<[u8; 16]>,
     ) -> Result<(), AddUserError> {
-        self.noise.add_user_ipv6(password.clone(), login.clone(), ipv6);
         let mut users = self.users.write();
         let mut user = User::default();
         if let Some(login) = login.clone() {
@@ -396,7 +388,7 @@ impl CryptoAuth {
     }
 
     pub fn get_secret(&self, name: &str) -> [u8;64] {
-        let mut s = cjdns::sodiumoxide::crypto::hash::sha512::State::new();
+        let mut s = cjdns::crypto::hash::sha512::State::new();
         s.update(&self.private_key[..16]);
         s.update(b"CJDNS_GET_SECRET");
         s.update(name.as_bytes());
@@ -412,11 +404,7 @@ pub fn new_session(
     use_noise: bool,
 ) -> Result<Arc<dyn SessionTrait>> {
     if use_noise {
-        Ok(Arc::new(crypto_noise::Session::new(
-            Arc::clone(&ca.noise),
-            her_pub_key,
-            display_name.unwrap_or("<unknown>".to_owned()),
-        )?))
+        eyre::bail!("crypto_noise is nolonger supported");
     } else {
         Ok(Arc::new(Session::new(Arc::clone(ca), her_pub_key, require_auth, display_name)?))
     }
@@ -450,17 +438,6 @@ pub fn try_handshake(
             msg.push(header)?;
             SessionMut::decrypt(&session.inner, &mut msg)?;
             Ok((TryHandshakeCode::RecvPlaintext, Some(Arc::new(session))))
-        },
-        cnoise::RECEIVE_INDEX_CTRL => {
-            //ca.try_noise_msg(msg)
-            let (reply, sess, msg_type, _) =
-                crypto_noise::handle_incoming(&ca.noise, msg, peer_id, require_auth)?;
-            log::debug!("noise: handle_incoming with msg_type = {}", msg_type);
-            if let Some(sess) = sess {
-                Ok((reply, Some(Arc::new(sess))))
-            } else {
-                Ok((reply, None))
-            }
         },
         _ => {
             log::debug!("try_handshake unexpected nonce {:#x}", nonce);
@@ -589,7 +566,8 @@ impl SessionMut {
                 debug_assert!(!session.our_temp_priv_key.is_zero());
                 debug_assert!(!session.her_temp_pub_key.is_zero());
                 session.shared_secret =
-                    get_shared_secret(session.our_temp_priv_key, session.her_temp_pub_key, None);
+                    get_shared_secret(session.our_temp_priv_key,
+                                      session.her_temp_pub_key, None)?;
             }
         }
 
@@ -653,7 +631,8 @@ impl SessionMut {
                 debug_assert!(!session.her_temp_pub_key.is_zero());
 
                 let secret =
-                    get_shared_secret(session.our_temp_priv_key, session.her_temp_pub_key, None);
+                    get_shared_secret(session.our_temp_priv_key,
+                                      session.her_temp_pub_key, None)?;
 
                 let ret = session.decrypt_message(nonce, msg, secret, sess);
 
@@ -827,7 +806,7 @@ impl SessionMut {
                 *context.private_key.raw(),
                 *self.her_public_key.raw(),
                 password_hash,
-            );
+            )?;
 
             self.is_initiator = true;
 
@@ -841,7 +820,7 @@ impl SessionMut {
                 *context.private_key.raw(),
                 self.her_temp_pub_key,
                 password_hash,
-            );
+            )?;
 
             ensure!(self.next_nonce <= State::SentKey as u32, EncryptError);
             self.next_nonce = State::SentKey as u32;
@@ -976,7 +955,7 @@ impl SessionMut {
                 *sess.context.private_key.raw(),
                 *self.her_public_key.raw(),
                 password_hash,
-            );
+            )?;
 
             next_nonce = State::ReceivedHello as u32;
         } else {
@@ -997,7 +976,7 @@ impl SessionMut {
                 self.our_temp_priv_key,
                 *self.her_public_key.raw(),
                 password_hash,
-            );
+            )?;
 
             next_nonce = State::ReceivedKey as u32;
         }
@@ -1118,7 +1097,8 @@ impl SessionMut {
                         debug_assert!(!self.her_temp_pub_key.is_zero());
 
                         self.shared_secret =
-                            get_shared_secret(self.our_temp_priv_key, self.her_temp_pub_key, None);
+                            get_shared_secret(self.our_temp_priv_key,
+                                              self.her_temp_pub_key, None)?;
                     } else {
                         ensure!(
                             self.her_temp_pub_key == header.encrypted_temp_key,
@@ -1237,7 +1217,7 @@ impl SessionMut {
 }
 
 pub fn ip6_from_key(key: &[u8; 32]) -> [u8; 16] {
-    let x = cjdns::sodiumoxide::crypto::hash::sha512::hash(&key[..]);
+    let x = cjdns::crypto::hash::sha512::hash(&key[..]);
     let mut out = [0u8; 16];
     out.copy_from_slice(&cjdns::sodiumoxide::crypto::hash::sha512::hash(&x.0[..])[0..16]);
     out
@@ -1444,9 +1424,9 @@ fn get_shared_secret(
     my_private_key: [u8; 32],
     her_public_key: [u8; 32],
     password_hash: Option<[u8; 32]>,
-) -> [u8; 32] {
+) -> Result<[u8; 32]> {
     let output_secret = if let Some(password_hash) = password_hash {
-        use cjdns::sodiumoxide::crypto::scalarmult::curve25519::*;
+        use cjdns::crypto::scalarmult::curve25519::*;
 
         #[repr(C)]
         #[derive(Copy, Clone)]
@@ -1466,9 +1446,10 @@ fn get_shared_secret(
                 key: {
                     let n = Scalar(my_private_key);
                     let p = GroupElement(her_public_key);
-                    scalarmult(&n, &p)
-                        .expect("crypto::scalarmult::curve25519")
-                        .0
+                    match scalarmult(&n, &p) {
+                        Ok(ge) => ge.0,
+                        Err(()) => eyre::bail!("scalarmult"),
+                    }
                 },
                 passwd: { password_hash },
             },
@@ -1502,7 +1483,7 @@ fn get_shared_secret(
         );
     }
 
-    output_secret
+    Ok(output_secret)
 }
 
 #[inline]
@@ -1685,15 +1666,12 @@ mod debug {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use parking_lot::Mutex;
 
     use cjdns::keys::{CJDNSKeysApi, PrivateKey, PublicKey};
 
-    use crate::gcl::Protected;
     use crate::bytestring::ByteString;
     use crate::cffi;
     use crate::crypto::random::Random;
-    use crate::external::interface::iface::Iface;
     use crate::interface::wire::message::Message;
     use crate::util::events::EventBase;
     use crate::crypto::session::SessionTrait;
@@ -1822,184 +1800,5 @@ mod tests {
         assert!(res.is_ok());
         assert_eq!(msg.len(), orig_length);
         assert_eq!(msg.bytes(), b"HelloWorld012345");
-    }
-
-    fn fake_random(alloc: &mut Allocator) -> *mut cffi::Random_t {
-        unsafe {
-            // let fake_seed = cffi::DeterminentRandomSeed_new(alloc.c(), std::ptr::null_mut());
-            // let mut out: *mut cffi::Random_t = std::ptr::null_mut();
-            // let err = cffi::Random_newWithSeed(&out, alloc.c(), std::ptr::null_mut(), fake_seed);
-            todo!()
-        }
-    }
-
-    fn mk_sess_noise(
-        my_priv_key: PrivateKey,
-        her_pub_key: PublicKey,
-        name: &str,
-    ) -> (crate::crypto::crypto_noise::Session, Iface, Iface) {
-        let ca = super::CryptoAuth::new(Some(my_priv_key), EventBase {}, Random::Fake);
-        let ca = Arc::new(ca);
-
-        let res = ca.add_user_ipv6(
-            ByteString::from(name.to_string()),
-            Some(ByteString::from(name.to_string())),
-            None,
-        );
-        assert_eq!(res.err(), None);
-
-        let sess = crate::crypto::crypto_noise::Session::new(
-            Arc::clone(&ca.noise),
-            her_pub_key,
-            name.to_owned(),
-        ).unwrap();
-        let (pt, ct) = sess.ifaces().unwrap();
-        (sess, pt, ct)
-    }
-
-    #[test]
-    pub fn test_wireguard_iface_encrypt_decrypt() {
-        let keys_api = CJDNSKeysApi::new().unwrap();
-        let alice_keys = keys_api.key_pair();
-        let bob_keys = keys_api.key_pair();
-        let mut alloc = allocator::new!();
-
-        let alice_received_text = Arc::new(Mutex::new(Vec::new()));
-        let bob_received_text = Arc::new(Mutex::new(Vec::new()));
-
-        // Setup
-        let (alice_send, bob_send) = {
-            use crate::external::interface::iface::{self, IfRecv};
-
-            // Plaintext receiver
-            struct Plaintext(Arc<Mutex<Vec<u8>>>);
-            impl IfRecv for Plaintext {
-                fn recv(&self, mut m: Message) -> eyre::Result<()> {
-                    assert!(m.len() > 4, "empty message received");
-                    m.discard_bytes(4)?; // Extra zeroes added by CiphertextRecv
-                    self.0.lock().extend_from_slice(m.peek_bytes(m.len())?);
-                    Ok(())
-                }
-            }
-
-            let (_alice_session, mut alice_plain, mut alice_cipher) =
-                mk_sess_noise(alice_keys.private_key, bob_keys.public_key, "alice");
-            let (_bob_session, mut bob_plain, mut bob_cipher) =
-                mk_sess_noise(bob_keys.private_key, alice_keys.public_key, "bob");
-            let res = bob_cipher.plumb(&mut alice_cipher);
-            assert!(res.is_ok(), "plumbing sessions together failed");
-
-            let (mut alice_plaintext, alice_plaintext_pvt) = iface::new("Alice plaintext");
-            alice_plaintext.set_receiver(Plaintext(alice_received_text.clone()));
-            let res = alice_plaintext.plumb(&mut alice_plain);
-            assert!(res.is_ok(), "plumbing Alice failed");
-
-            let (mut bob_plaintext, bob_plaintext_pvt) = iface::new("Bob plaintext");
-            bob_plaintext.set_receiver(Plaintext(bob_received_text.clone()));
-            let res = bob_plaintext.plumb(&mut bob_plain);
-            assert!(res.is_ok(), "plumbing Bob failed");
-
-            (alice_plaintext_pvt, bob_plaintext_pvt)
-        };
-
-        assert!(alice_received_text.lock().is_empty());
-        assert!(bob_received_text.lock().is_empty());
-
-        // Message Bob -> Alice
-        let mut msg = mk_msg(1024, &mut alloc);
-        msg.push_bytes(b"Hello World ").unwrap();
-
-        bob_send.send(msg).unwrap();
-
-        assert_eq!(alice_received_text.lock().as_slice(), b"Hello World");
-        assert!(bob_received_text.lock().is_empty()); // still empty
-
-        // Message back Alice -> Bob
-        let mut msg = mk_msg(1024, &mut alloc);
-        msg.push_bytes(b"Goodbye Universe").unwrap();
-        let res = alice_send.send(msg);
-        assert!(res.is_ok());
-
-        assert_eq!(bob_received_text.lock().as_slice(), b"Goodbye Universe");
-        assert_eq!(alice_received_text.lock().as_slice(), b"Hello World"); // still unchanged
-    }
-
-    #[test]
-    pub fn test_wireguard_iface_encrypt_decrypt_with_auth() {
-        let keys_api = CJDNSKeysApi::new().unwrap();
-        let alice_keys = keys_api.key_pair();
-        let bob_keys = keys_api.key_pair();
-        let mut alloc = allocator::new!();
-
-        let mut msg = mk_msg(1024, &mut alloc);
-        let alice_received_text = Arc::new(Mutex::new(Vec::new()));
-        let bob_received_text = Arc::new(Mutex::new(Vec::new()));
-
-        fn set_auth(sess: &crate::crypto::crypto_noise::Session, name: &str) {
-            sess.set_auth(
-                Some(ByteString::from(name.to_string())),
-                Some(ByteString::from(name.to_string())),
-            );
-        }
-
-        // Setup
-        let (alice_send, bob_send) = {
-            use crate::external::interface::iface::{self, IfRecv};
-
-            // Plaintext receiver
-            struct Plaintext(Arc<Mutex<Vec<u8>>>);
-            impl IfRecv for Plaintext {
-                fn recv(&self, mut m: Message) -> eyre::Result<()> {
-                    assert!(m.len() > 4, "empty message received");
-                    m.discard_bytes(4)?; // Extra zeroes added by CiphertextRecv
-                    self.0.lock().extend_from_slice(m.peek_bytes(m.len())?);
-                    Ok(())
-                }
-            }
-
-            // Here we create Bob's session with use_noise=true, but Alice's session has use_noise=false
-            // Since Bob is initiator, he will send message with Noise protocol enabled,
-            // and Alice will auto-detect it in spite of her session's use_noise=false.
-            let (alice_session, mut alice_plain, mut alice_cipher) = mk_sess_noise(alice_keys.private_key, bob_keys.public_key, "alice");
-            let (bob_session, mut bob_plain, mut bob_cipher) = mk_sess_noise(bob_keys.private_key, alice_keys.public_key, "bob");
-            let res = bob_cipher.plumb(&mut alice_cipher);
-            assert!(res.is_ok(), "plumbing sessions together failed");
-
-            set_auth(&alice_session, "bob");
-            set_auth(&bob_session, "alice");
-
-            let (mut alice_plaintext, alice_plaintext_pvt) = iface::new("Alice plaintext");
-            alice_plaintext.set_receiver(Plaintext(alice_received_text.clone()));
-            let res = alice_plaintext.plumb(&mut alice_plain);
-            assert!(res.is_ok(), "plumbing Alice failed");
-
-            let (mut bob_plaintext, bob_plaintext_pvt) = iface::new("Bob plaintext");
-            bob_plaintext.set_receiver(Plaintext(bob_received_text.clone()));
-            let res = bob_plaintext.plumb(&mut bob_plain);
-            assert!(res.is_ok(), "plumbing Bob failed");
-
-            (alice_plaintext_pvt, bob_plaintext_pvt)
-        };
-
-        assert!(alice_received_text.lock().is_empty());
-        assert!(bob_received_text.lock().is_empty());
-
-        // Message Bob -> Alice
-        assert_eq!(msg.len(), 0);
-        msg.push_bytes(b"Hello World ").unwrap();
-
-        bob_send.send(msg).unwrap();
-
-        assert_eq!(alice_received_text.lock().as_slice(), b"Hello World");
-        assert!(bob_received_text.lock().is_empty()); // still empty
-
-        // Message back Alice -> Bob
-        let mut msg = mk_msg(1024, &mut alloc);
-        msg.push_bytes(b"Goodbye Universe").unwrap();
-        let res = alice_send.send(msg);
-        assert!(res.is_ok());
-
-        assert_eq!(bob_received_text.lock().as_slice(), b"Goodbye Universe");
-        assert_eq!(alice_received_text.lock().as_slice(), b"Hello World"); // still unchanged
     }
 }

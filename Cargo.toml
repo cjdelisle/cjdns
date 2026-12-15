@@ -41,7 +41,6 @@ parking_lot = "0.12"
 thiserror = "1.0"
 eyre = { version = "0.6.12" }
 color-eyre = { version = "0.6" }
-boringtun = { git = "https://github.com/cjdelisle/boringtun", rev = "f288b2f461e7322a278b63b1ddc4ab705b5b7462", version = "0.3", features = ["additional_data"] }
 slog = { version = "2.7", features = ["release_max_level_trace"] }
 pnet = { version = "0.35" }
 once_cell = "1.9"

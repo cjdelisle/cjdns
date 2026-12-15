@@ -2,18 +2,16 @@
 
 #![allow(dead_code)] //TODO remove when done
 
-pub mod cnoise;
 pub mod crypto_auth;
 pub mod crypto_header;
-pub mod crypto_noise;
 pub mod keys;
 pub mod random;
 pub mod replay_protector;
 pub mod session;
 
 mod utils {
-    use cjdns::sodiumoxide::crypto::hash::sha256;
-    use cjdns::sodiumoxide::crypto::scalarmult::curve25519;
+    use cjdns::crypto::hash::sha256;
+    use cjdns::crypto::scalarmult::curve25519;
 
     use super::keys::{PrivateKey, PublicKey};
     use super::wipe::Wipe;
@@ -37,7 +35,7 @@ mod wipe {
     use std::ptr;
     use std::sync::atomic;
 
-    use cjdns::sodiumoxide::crypto::scalarmult::curve25519::Scalar;
+    use cjdns::crypto::scalarmult::curve25519::Scalar;
 
     use crate::crypto::crypto_header::CryptoHeader;
 

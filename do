@@ -20,6 +20,7 @@ fi
 
 RUSTFLAGS="$RUSTFLAGS -g" $CARGO build $flags
 if [ -z "$NO_TEST" ]; then
+  RUSTFLAGS="$RUSTFLAGS -g" $CARGO test $flags
   RUST_BACKTRACE=1 "./target/$path/testcjdroute" all >/dev/null
 fi
 
